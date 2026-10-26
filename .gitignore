@@ -1,0 +1,6 @@
+.env
+*.key
+*.pem
+*secret*.yaml
+kubeconfig*
+__pycache__/
