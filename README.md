@@ -8,10 +8,9 @@ Upload documents and ask questions about them. Paperstack is a Retrieval-Augment
 - Edit documents by instruction
 - Chat history stored in Postgres and used for follow-up questions
 - Redis caching of question embeddings and search results
+-**Agentic backup:** an AI agent detects data changes, runs Velero backups, test-restores them and reports the results
+- **AI recovery assistant:** describe the problem, get a suggested restore, and approve it before anything runs
 - Backups and recovery page in the web app
-- Backup agent that skips unchanged data
-- AI-assisted restore that needs user approval
-
 ## Architecture
 
 ```mermaid
@@ -45,10 +44,65 @@ Nodes are VMs on different laptops, connected over Tailscale.
 **Ask:** the question is embedded, the closest chunks are retrieved, Groq writes the answer using them and recent history, and it is saved to Postgres.
 
 ## Backup and recovery
-- Velero with Kopia backs up the `rag-app` namespace and its volumes
-- Velero hook configs for Postgres and Qdrant
-- The agent fingerprints the data and backs up only when it changes
-- Test restores go into a separate `rag-app-restore` namespace
+## Agentic backup
+
+Velero does the backup. An AI agent (Groq) decides which tool to use and reports what happened. Safety rules are enforced in code, so the model can't override them.
+
+```mermaid
+flowchart TD
+  A[Agent cycle] --> B[Fingerprint the data]
+  B --> C{Changed and readable?}
+  C -- No --> D[Skip and report]
+  C -- Yes --> E{Backup storage available?}
+  E -- No --> D
+  E -- Yes --> F[Velero backup with Kopia]
+  F --> G[Test restore in rag-app-restore]
+  G --> H[Compare data and report]
+```
+
+### What the agent does
+- **Change detection:** hashes Postgres rows, MinIO file details, Qdrant vectors and Ollama models, and skips the backup if nothing changed
+- **Backup:** runs a Velero backup of the `rag-app` namespace, including volumes
+- **Restore testing:** restores into a separate namespace, compares counts and sizes, and can clean it up
+- **Reporting:** writes a plain-language summary of each run
+
+### Guardrails
+- No backup if the data fingerprint can't be read
+- Restore tests never overwrite the live app
+- A lock stops the web page and agent from running backup or restore jobs together
+
+### From the web app
+## Recovery assistant
+
+An AI chat on the Backups page. You describe the problem in plain words, and it helps you choose a backup to restore.
+
+```mermaid
+flowchart TD
+  A[Describe the problem] --> B[Assistant checks the backups]
+  B --> C[Proposes a restore]
+  C --> D{You approve?}
+  D -- No --> E[Nothing happens]
+  D -- Yes --> F[Restore into rag-app-restore]
+  F --> G[Compare with the live data]
+```
+
+### How it stays safe
+- It uses Groq with a small, fixed set of tools
+- It can only propose a restore; you start it with **Approve** and confirm
+- Restores go into `rag-app-restore`, so the live app isn't overwritten
+- It can't run while another backup or restore is in progress
+
+### From the web app
+- Trigger a backup from the Backups page
+- Ask the assistant for help with a restore
+
+Moving restored data back into the live app isn't automated.
+
+### Limitations
+- The restore check compares counts and sizes, so it can miss edited content
+- Each question changes the chat history, so it counts as new data
+- Velero hook configs are included but not fully verified
+- The backup API uses a password over plain HTTP, so keep it on the private network
 
 ## Tech stack
 K3s, Tailscale, FastAPI, Nginx, Ollama, Qdrant, MinIO, Postgres, Redis, Groq, Velero
