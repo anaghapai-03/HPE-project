@@ -1,0 +1,25 @@
+spec:
+  strategy:
+    type: Recreate
+    rollingUpdate: null
+  template:
+    metadata:
+      annotations:
+        pre.hook.backup.velero.io/container: qdrant
+        pre.hook.backup.velero.io/command: '["/bin/bash","/hooks/qdrant-snapshot.sh"]'
+        pre.hook.backup.velero.io/on-error: Fail
+        pre.hook.backup.velero.io/timeout: 300s
+    spec:
+      containers:
+      - name: qdrant
+        env:
+        - name: QDRANT__STORAGE__SNAPSHOTS_PATH
+          value: /qdrant/storage/snapshots
+        volumeMounts:
+        - name: hooks
+          mountPath: /hooks
+          readOnly: true
+      volumes:
+      - name: hooks
+        configMap:
+          name: qdrant-hooks

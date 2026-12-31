@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pg-hooks
+  namespace: rag-app
+data:
+  pg-dump.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    DIR=/var/lib/postgresql/data/dumps
+    mkdir -p "$DIR"
+    echo "[hook] pg_dumpall starting"
+    pg_dumpall -U "${POSTGRES_USER:-postgres}" > "$DIR/latest.sql.tmp"
+    mv "$DIR/latest.sql.tmp" "$DIR/latest.sql"
+    ls -l "$DIR/latest.sql"
+    echo "[hook] pg_dumpall done"
