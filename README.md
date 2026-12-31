@@ -61,8 +61,4 @@ K3s, Tailscale, FastAPI, Nginx, Ollama, Qdrant, MinIO, Postgres, Redis, Groq, Ve
 | `agent/` | Backup agent, web API, data checks, restore chat |
 | `hooks/` | Velero backup hooks |
 
-## Notes and limitations
-- Replace the `*_TAILSCALE_IP` placeholders with your own addresses
-- Secrets and full Kubernetes manifests are not included
-- The restored app has not yet been tested end to end in a browser
-- Worker VM freezes have affected some restore tests
+
