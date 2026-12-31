@@ -2,15 +2,73 @@
 
 Upload documents and ask questions about them. Paperstack is a Retrieval-Augmented Generation (RAG) app running on a multi-node K3s cluster, with change-aware backups and assisted recovery.
 
+
 ## Features
 - Upload PDF, DOCX, PPTX and TXT files, including several at once
 - Ask questions across documents, with sources
 - Edit documents by instruction
 - Chat history stored in Postgres and used for follow-up questions
 - Redis caching of question embeddings and search results
--**Agentic backup:** an AI agent detects data changes, runs Velero backups, test-restores them and reports the results
+- **Agentic backup:** an AI agent detects data changes, runs Velero backups, test-restores them and reports the results
 - **AI recovery assistant:** describe the problem, get a suggested restore, and approve it before anything runs
 - Backups and recovery page in the web app
+
+## Architecture
+
+```mermaid
+flowchart TB
+  U([Browser])
+
+  subgraph W1[worker1]
+    N[Nginx frontend]
+    B[FastAPI backend]
+    R[(Redis)]
+  end
+
+  subgraph W2[worker2]
+    O[Ollama]
+    Q[(Qdrant)]
+  end
+
+  subgraph W3[worker3]
+    M[(MinIO)]
+    P[(Postgres)]
+  end
+
+  subgraph MS[master]
+    API[Backup API and recovery assistant]
+    AG[Backup agent]
+    V[Velero]
+  end
+
+  G[Groq API]
+  S[(Backup storage VM)]
+
+  U --> N
+  N -->|/api| B
+  N -->|/backup-api| API
+  B --> R
+  B --> O
+  B --> Q
+  B --> M
+  B --> P
+  B -->|answers| G
+  API --> AG
+  API -->|assistant| G
+  AG -->|decisions| G
+  AG --> V
+  V -->|backups| S
+```
+
+| Node | Runs |
+|---|---|
+| master | K3s control plane, Velero, backup agent, backup API |
+| worker1 | Frontend, backend, Redis |
+| worker2 | Ollama, Qdrant |
+| worker3 | MinIO, Postgres |
+| Backup VM (outside cluster) | MinIO storage for Velero |
+
+Nodes are VMs on different laptops, connected over Tailscale.
 ## Architecture
 
 ```mermaid
