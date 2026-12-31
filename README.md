@@ -8,7 +8,7 @@ Upload documents and ask questions about them. Paperstack is a Retrieval-Augment
 - Edit documents by instruction
 - Chat history stored in Postgres and used for follow-up questions
 - Redis caching of question embeddings and search results
--**Agentic backup:** an AI agent detects data changes, runs Velero backups, test-restores them and reports the results
+**Agentic backup:** an AI agent detects data changes, runs Velero backups, test-restores them and reports the results
 - **AI recovery assistant:** describe the problem, get a suggested restore, and approve it before anything runs
 - Backups and recovery page in the web app
 ## Architecture
