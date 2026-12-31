@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Paperstack</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="side-brand">📄 Paperstack</div>
+    <a class="side-btn side-new" href="#/">+ New chat</a>
+    <a class="side-btn nav" id="nav-chat" href="#/">Chat</a>
+    <a class="side-btn nav" id="nav-docs" href="#/documents">Documents</a>
+    <a class="side-btn nav" id="nav-backup" href="#/backup">Backups &amp; Recovery</a>
+    <div class="side-label">Your chats</div>
+    <nav id="chat-list" class="chat-list"></nav>
+  </aside>
+
+  <main class="app-main" id="chat-view">
+    <h1>Ask your documents</h1>
+    <p class="sub">Drop a file, then ask anything.</p>
+    <section class="section" id="upload-section">
+      <div class="upload-zone" id="upload-zone">
+        <p><strong>Drop files here or click to browse</strong></p>
+        <p class="hint">PDF, DOCX, PPTX, TXT · up to 25 MB</p>
+        <input type="file" id="file-input" multiple accept=".pdf,.docx,.pptx,.txt" aria-label="Choose a file to upload">
+      </div>
+      <div class="upload-status" id="upload-status" role="status">
+        <span id="status-icon"></span><span id="status-text"></span>
+      </div>
+    </section>
+    <div class="doc-banner card" id="doc-banner">
+      <span>📎</span>
+      <div class="doc-banner-info"><div class="doc-banner-name" id="doc-name"></div><div class="hint" id="doc-meta"></div></div>
+      <button class="doc-banner-change" id="change-doc-btn" type="button">Change file</button>
+    </div>
+    <section class="edit-section" id="edit-section">
+      <form class="row" id="edit-form" autocomplete="off">
+        <input type="text" id="edit-input" placeholder="How would you like to change the document?" required>
+        <button type="submit" class="btn" id="edit-btn">Edit</button>
+      </form>
+      <div class="edit-status" id="edit-status" role="status"><span id="edit-status-text"></span></div>
+    </section>
+    <section class="ask-section card" id="ask-section">
+      <div class="qa-thread" id="qa-thread">
+        <div class="empty-state" id="empty-state">Ask your first question.</div>
+      </div>
+      <form class="row" id="ask-form" autocomplete="off">
+        <input type="text" id="ask-input" placeholder="What would you like to know?" required>
+        <button type="submit" class="btn" id="ask-btn">Ask</button>
+      </form>
+    </section>
+  </main>
+
+  <main class="app-main" id="docs-view" hidden>
+    <h1>Documents</h1>
+    <p class="sub">Every upload and its conversation.</p>
+    <div class="card">
+      <table class="docs-table">
+        <thead><tr><th>File</th><th>Uploaded</th><th>Questions</th><th></th></tr></thead>
+        <tbody id="docs-body"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <main class="app-main" id="backup-view" hidden>
+    <h1>Backups &amp; Recovery</h1>
+    <p class="sub">Admin only.</p>
+    <div class="note" id="bk-error" hidden></div>
+    <form class="card row" id="login" autocomplete="off">
+      <input type="password" id="pw" placeholder="Admin password" required><button class="btn">Unlock</button>
+    </form>
+    <div id="panel" hidden>
+      <div class="note" id="freeze" hidden>Data anomaly found. Old backups are frozen until a person checks it.</div>
+      <div class="stats">
+        <div class="card"><span class="hint">Backup storage</span><b id="s-storage"></b></div>
+        <div class="card"><span class="hint">Last good backup</span><b id="s-last"></b></div>
+        <div class="card"><span class="hint">Last restore test</span><b id="s-restore"></b><span class="hint" id="s-restore-name"></span></div>
+      </div>
+      <div class="card">
+        <div class="row between"><strong>Current job</strong><button class="btn" id="start" type="button">Start backup</button></div>
+        <div class="steps" style="grid-template-columns:repeat(3,1fr)"><div>Check</div><div>Save and copy</div><div>Verify</div></div>
+        <p class="hint" id="job" style="margin-top:10px;white-space:pre-wrap"></p>
+      </div>
+      <div class="card"><strong>Backups</strong>
+        <table class="docs-table"><thead><tr><th>Name</th><th>Created</th><th>Status</th></tr></thead><tbody id="bk-body"></tbody></table>
+      </div>
+      <div class="card"><strong>Restore testing chat</strong>
+        <div class="qa-thread" id="rt-thread" style="margin-top:12px"></div>
+        <form class="row" id="rt-form" autocomplete="off"><input type="text" id="rt-input" placeholder="For example: test the latest backup"><button class="btn" id="rt-send">Send</button></form>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="alert"></div>
+  <script src="app.js"></script>
+  <script src="sidebar.js"></script>
+  <script src="backup.js"></script>
+</body>
+</html>

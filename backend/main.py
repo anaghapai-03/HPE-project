@@ -1,9 +1,60 @@
-import os, io, uuid, json, asyncio
-from typing import Optional
+import os, io, uuid, json, asyncio, time, hashlib
+from typing import Optional, List
 import boto3, httpx
 from botocore.client import Config
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
+import psycopg2
+import redis.asyncio as aioredis
+
+REDIS_URL = os.environ.get("REDIS_URL", "")
+CACHE_TTL = int(os.environ.get("CACHE_TTL", "3600"))
+rds = aioredis.from_url(REDIS_URL, socket_connect_timeout=1, socket_timeout=2, decode_responses=True) if REDIS_URL else None
+
+def hkey(*parts):
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+
+async def cache_get(key):
+    if rds is None:
+        return None
+    try:
+        return await rds.get(key)
+    except Exception as e:
+        print("cache read failed:", e)
+        return None
+
+async def cache_set(key, value, ttl=CACHE_TTL):
+    if rds is None:
+        return
+    try:
+        await rds.set(key, value, ex=ttl)
+    except Exception as e:
+        print("cache write failed:", e)
+
+async def doc_version(doc_id):
+    return (await cache_get("ver:" + doc_id)) or "0"
+
+async def bump_version(doc_id):
+    if rds is None:
+        return
+    try:
+        await rds.incr("ver:" + doc_id)
+    except Exception as e:
+        print("cache version bump failed:", e)
+
+async def cached_embed(client, text):
+    key = "emb:" + hkey(EMBED_MODEL, text)
+    hit = await cache_get(key)
+    if hit:
+        try:
+            vec = json.loads(hit)
+            print("embedding cache hit")
+            return vec
+        except Exception:
+            pass
+    vec = await embed(client, text)
+    await cache_set(key, json.dumps(vec), 86400)
+    return vec
 
 S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "http://minio-service:9000")
 S3_ACCESS_KEY = os.environ.get("S3_ACCESS_KEY", "")
@@ -19,6 +70,121 @@ MAX_BYTES = 25 * 1024 * 1024
 MAX_CHUNKS = 400
 
 app = FastAPI()
+PG_HOST = os.environ.get("PG_HOST", "postgres")
+PG_DB = os.environ.get("POSTGRES_DB", "ragdb")
+PG_USER = os.environ.get("POSTGRES_USER", "raguser")
+PG_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "")
+HISTORY_TURNS = 4
+
+def db():
+    return psycopg2.connect(host=PG_HOST, dbname=PG_DB, user=PG_USER,
+                            password=PG_PASSWORD, connect_timeout=5)
+
+def init_db():
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""CREATE TABLE IF NOT EXISTS chat_history(
+                id SERIAL PRIMARY KEY, document_id TEXT, question TEXT,
+                answer TEXT, created_at TIMESTAMP DEFAULT NOW())""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS documents(
+                document_id TEXT PRIMARY KEY, filename TEXT,
+                chunks INT, uploaded_at TIMESTAMP DEFAULT NOW())""")
+    finally:
+        conn.close()
+
+def get_history(doc_id, n=HISTORY_TURNS):
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""SELECT question, answer FROM chat_history
+                           WHERE document_id = %s ORDER BY id DESC LIMIT %s""", (doc_id, n))
+            return list(reversed(cur.fetchall()))
+    finally:
+        conn.close()
+
+def save_turn(doc_id, q, a):
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO chat_history(document_id, question, answer) VALUES (%s, %s, %s)",
+                        (doc_id, q, a))
+    finally:
+        conn.close()
+
+def save_document(doc_id, filename, chunks):
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO documents(document_id, filename, chunks)
+                           VALUES (%s, %s, %s)
+                           ON CONFLICT (document_id) DO UPDATE SET chunks = EXCLUDED.chunks""",
+                        (doc_id, filename, chunks))
+    finally:
+        conn.close()
+
+def list_docs():
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("""SELECT d.document_id, d.filename, d.chunks, d.uploaded_at,
+                                  (SELECT COUNT(*) FROM chat_history c WHERE c.document_id = d.document_id)
+                           FROM documents d ORDER BY d.uploaded_at DESC""")
+            return [{"document_id": r[0], "filename": r[1], "chunks": r[2],
+                     "uploaded_at": str(r[3]), "created": r[3].isoformat(), "questions": r[4]}
+                    for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+def full_history(doc_id):
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT question, answer FROM chat_history WHERE document_id = %s ORDER BY id ASC", (doc_id,))
+            return [{"question": r[0], "answer": r[1]} for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+def backfill_documents():
+    """Register documents uploaded before the documents table existed (reads meta.json from MinIO)."""
+    ensure_bucket()
+    paginator = s3.get_paginator("list_objects_v2")
+    conn = db()
+    try:
+        with conn, conn.cursor() as cur:
+            for page in paginator.paginate(Bucket=S3_BUCKET):
+                for obj in page.get("Contents", []):
+                    key = obj["Key"]
+                    if not key.endswith("/meta.json"):
+                        continue
+                    doc_id = key.split("/")[0]
+                    try:
+                        meta = json.loads(get_object(key))
+                    except Exception:
+                        continue
+                    cur.execute("""INSERT INTO documents(document_id, filename, chunks, uploaded_at)
+                                   VALUES (%s, %s, %s, %s) ON CONFLICT (document_id) DO NOTHING""",
+                                (doc_id, meta.get("filename"), None, obj["LastModified"]))
+    finally:
+        conn.close()
+
+@app.on_event("startup")
+def startup():
+    for _ in range(10):
+        try:
+            init_db()
+            print("chat_history and documents tables ready")
+            break
+        except Exception as e:
+            print("Postgres not ready:", e)
+            time.sleep(3)
+    else:
+        return
+    try:
+        backfill_documents()
+        print("documents backfill done")
+    except Exception as e:
+        print("documents backfill skipped:", e)
 
 s3 = boto3.client(
     "s3", endpoint_url=S3_ENDPOINT,
@@ -150,36 +316,100 @@ async def upload(file: UploadFile = File(...)):
     except Exception:
         raise HTTPException(502, "Could not save the file to storage (is MinIO running?)")
     n = await index_document(document_id, filename, text)
+    try:
+        await asyncio.to_thread(save_document, document_id, filename, n)
+    except Exception as e:
+        print("document save failed:", e)
     return {"document_id": document_id, "filename": filename, "chunks_indexed": n}
+
+@app.get("/documents")
+async def documents():
+    try:
+        return await asyncio.to_thread(list_docs)
+    except Exception:
+        raise HTTPException(502, "Could not read the documents list (is Postgres running?)")
+
+@app.get("/documents/{document_id}")
+async def get_document(document_id: str):
+    try:
+        text = (await asyncio.to_thread(get_object, f"{document_id}/text.txt")).decode("utf-8")
+        meta = json.loads(await asyncio.to_thread(get_object, f"{document_id}/meta.json"))
+    except Exception:
+        raise HTTPException(404, "Document not found")
+    return {"document_id": document_id, "filename": meta["filename"], "text": text}
+
+@app.get("/history/{document_id}")
+async def history(document_id: str):
+    try:
+        return await asyncio.to_thread(full_history, document_id)
+    except Exception:
+        return []
 
 class AskBody(BaseModel):
     question: str
     document_id: Optional[str] = None
+    document_ids: Optional[List[str]] = None
 
 @app.post("/ask")
 async def ask(body: AskBody):
     async with httpx.AsyncClient(timeout=60) as client:
         try:
-            qv = await embed(client, body.question)
+            qv = await cached_embed(client, body.question)
         except httpx.HTTPError:
             raise HTTPException(502, "Could not embed the question (is Ollama running?)")
-        req = {"vector": qv, "limit": 4, "with_payload": True}
-        if body.document_id:
-            req["filter"] = {"must": [{"key": "document_id", "match": {"value": body.document_id}}]}
-        r = await client.post(f"{QDRANT_URL}/collections/{COLLECTION}/points/search", json=req)
-        if r.status_code == 404:
-            raise HTTPException(404, "No documents have been uploaded yet")
-        r.raise_for_status()
-        hits = r.json().get("result", [])
+        ids = list(dict.fromkeys(body.document_ids or ([body.document_id] if body.document_id else [])))
+        body.document_id = ids[0] if ids else None
+        limit = 4 if len(ids) <= 1 else min(3 * len(ids), 20)
+        req = {"vector": qv, "limit": limit, "with_payload": True}
+        if len(ids) == 1:
+            req["filter"] = {"must": [{"key": "document_id", "match": {"value": ids[0]}}]}
+        elif len(ids) > 1:
+            req["filter"] = {"must": [{"key": "document_id", "match": {"any": ids}}]}
+        vers = [await doc_version(i) for i in sorted(ids)]
+        rkey = ("ret:" + hkey(",".join(sorted(ids)), ",".join(vers), body.question)) if ids else None
+        hits = None
+        if rkey:
+            raw = await cache_get(rkey)
+            if raw:
+                try:
+                    hits = json.loads(raw)
+                    print("retrieval cache hit")
+                except Exception:
+                    hits = None
+        if hits is None:
+            r = await client.post(f"{QDRANT_URL}/collections/{COLLECTION}/points/search", json=req)
+            if r.status_code == 404:
+                raise HTTPException(404, "No documents have been uploaded yet")
+            r.raise_for_status()
+            hits = r.json().get("result", [])
+            if rkey and hits:
+                await cache_set(rkey, json.dumps(hits))
     if not hits:
         return {"answer": "I could not find anything relevant in the document.", "sources": []}
-    context = "\n\n".join(h["payload"]["text"] for h in hits)
-    messages = [
-        {"role": "system", "content": "Answer the question using only the provided context. If the answer is not in the context, say you could not find it."},
-        {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {body.question}"},
-    ]
+    context = "\n\n".join("(" + h["payload"].get("filename", "document") + ") " + h["payload"]["text"] for h in hits)
+
+    history = []
+    if body.document_id:
+        try:
+            history = await asyncio.to_thread(get_history, body.document_id)
+        except Exception as e:
+            print("history read failed:", e)
+
+    messages = [{"role": "system", "content": "Answer the question using only the provided context. Earlier questions and answers in this conversation are given for reference, so use them to understand follow-up questions. If the answer is not in the context, say you could not find it."}]
+    for q, a in history:
+        messages.append({"role": "user", "content": q})
+        messages.append({"role": "assistant", "content": a})
+    messages.append({"role": "user", "content": f"Context:\n{context}\n\nQuestion: {body.question}"})
+
     answer = await groq_chat(messages)
-    sources = [h["payload"]["text"][:200] for h in hits]
+
+    if body.document_id:
+        try:
+            await asyncio.to_thread(save_turn, body.document_id, body.question, answer)
+        except Exception as e:
+            print("history write failed:", e)
+
+    sources = ["[" + h["payload"].get("filename", "document") + "] " + h["payload"]["text"][:200] for h in hits]
     return {"answer": answer, "sources": sources}
 
 class EditBody(BaseModel):
@@ -203,4 +433,9 @@ async def edit(body: EditBody):
     await asyncio.to_thread(put_object, f"{body.document_id}/text.txt", new_text.encode("utf-8"))
     await asyncio.to_thread(put_object, f"{body.document_id}/edited.txt", new_text.encode("utf-8"))
     n = await index_document(body.document_id, meta["filename"], new_text)
+    await bump_version(body.document_id)
+    try:
+        await asyncio.to_thread(save_document, body.document_id, meta["filename"], n)
+    except Exception as e:
+        print("document update failed:", e)
     return {"document_id": body.document_id, "filename": meta["filename"], "chunks_indexed": n}

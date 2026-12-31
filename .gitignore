@@ -4,3 +4,8 @@
 *secret*.yaml
 kubeconfig*
 __pycache__/
+.webpass
+credentials-velero
+state.json
+report.log
+*.sql

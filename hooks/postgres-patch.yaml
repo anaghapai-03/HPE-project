@@ -1,0 +1,19 @@
+spec:
+  template:
+    metadata:
+      annotations:
+        pre.hook.backup.velero.io/container: postgres
+        pre.hook.backup.velero.io/command: '["/bin/bash","/hooks/pg-dump.sh"]'
+        pre.hook.backup.velero.io/on-error: Fail
+        pre.hook.backup.velero.io/timeout: 180s
+    spec:
+      containers:
+      - name: postgres
+        volumeMounts:
+        - name: hooks
+          mountPath: /hooks
+          readOnly: true
+      volumes:
+      - name: hooks
+        configMap:
+          name: pg-hooks
